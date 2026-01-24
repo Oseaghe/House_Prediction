@@ -24,16 +24,28 @@ def load_model_artifacts():
     global model, scaler, label_encoders, feature_names, metrics
     
     try:
-        # Check if model files exist
-        model_path = 'models/price_model.joblib'
-        scaler_path = 'models/scaler.joblib'
-        le_path = 'models/label_encoders.joblib'
-        features_path = 'models/feature_names.joblib'
-        metrics_path = 'models/model_metrics.joblib'
+        # Get the directory where app.py is located
+        base_dir = os.path.dirname(os.path.abspath(__file__))
         
+        # Define absolute paths to the 'models' folder
+        # We use os.path.join to ensure paths work on both Windows and Linux (Render)
+        model_path = os.path.join(base_dir, 'models', 'price_model.joblib')
+        scaler_path = os.path.join(base_dir, 'models', 'scaler.joblib')
+        le_path = os.path.join(base_dir, 'models', 'label_encoders.joblib')
+        features_path = os.path.join(base_dir, 'models', 'feature_names.joblib')
+        metrics_path = os.path.join(base_dir, 'models', 'model_metrics.joblib')
+        
+        # Debug: Print where we are looking (helps with Render logs)
+        print(f"Looking for model at: {model_path}")
+
         if not os.path.exists(model_path):
             print(f"ERROR: Model file not found at {model_path}")
-            print("Please run: python model_development.py")
+            # List files in the models directory to help debugging if it fails
+            models_dir = os.path.join(base_dir, 'models')
+            if os.path.exists(models_dir):
+                print(f"Files found in models folder: {os.listdir(models_dir)}")
+            else:
+                print(f"ERROR: The folder '{models_dir}' does not exist.")
             return False
         
         print("Loading model artifacts...")
@@ -51,11 +63,18 @@ def load_model_artifacts():
         traceback.print_exc()
         return False
 
+# --- CRITICAL FIX: Load model immediately for Gunicorn/Render ---
+# This ensures the model loads when Render imports the app.
+with app.app_context():
+    load_model_artifacts()
+
 @app.route('/')
 def index():
     """Render the main page"""
     if model is None:
-        return "Error: Model not loaded. Please run model_development.py first.", 500
+        # Try loading again if it failed on startup
+        if not load_model_artifacts():
+            return "Error: Model not loaded. Check server logs for details.", 500
     return render_template('index.html', metrics=metrics)
 
 @app.route('/predict', methods=['POST'])
@@ -64,6 +83,10 @@ def predict():
     Make a prediction based on user input
     """
     try:
+        # Ensure model is loaded before predicting
+        if model is None:
+            load_model_artifacts()
+
         data = request.get_json()
         
         # Extract features from request
@@ -126,6 +149,9 @@ def predict():
 def get_neighborhoods():
     """Return list of available neighborhoods"""
     try:
+        if label_encoders is None:
+            load_model_artifacts()
+            
         neighborhoods = list(label_encoders['Neighborhood'].classes_)
         neighborhoods.sort()
         return jsonify({'neighborhoods': neighborhoods})
@@ -136,6 +162,9 @@ def get_neighborhoods():
 def get_metrics():
     """Return model metrics"""
     try:
+        if metrics is None:
+            load_model_artifacts()
+            
         return jsonify({
             'MAE': float(metrics['MAE']),
             'RMSE': float(metrics['RMSE']),
@@ -149,11 +178,5 @@ if __name__ == '__main__':
     print("HOUSE PRICE PREDICTION WEB APPLICATION")
     print("="*50)
     
-    # Load model artifacts
-    if load_model_artifacts():
-        print("\nStarting Flask server...")
-        print("Open your browser and go to: http://localhost:5000")
-        print("\nPress Ctrl+C to stop the server")
-        app.run(debug=True, host='127.0.0.1', port=5000)
-    else:
-        print("\n✗ Failed to load model. Please ensure model_development.py has been run.")
+    print("\nStarting Flask server...")
+    app.run(debug=True, host='127.0.0.1', port=5000)
